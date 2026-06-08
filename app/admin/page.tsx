@@ -2,7 +2,8 @@
 
 import { useState, useEffect } from 'react'
 import { db } from '@/lib/firebase'
-import { collection, getDocs, orderBy, query } from 'firebase/firestore'
+import { collection, getDocs, deleteDoc, doc, orderBy, query } from 'firebase/firestore'
+import JSZip from 'jszip'
 
 const ADMIN_PASSWORD = 'ilonaalex2026'
 
@@ -14,47 +15,89 @@ interface Gast {
   eingereicht_am?: { seconds: number }
 }
 
+const s = {
+  page: { maxWidth: 900, margin: '0 auto', padding: '1.5rem 1rem 4rem', fontFamily: 'Lato, sans-serif' } as React.CSSProperties,
+  header: { display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap' as const, gap: '0.75rem', marginBottom: '1.25rem' },
+  title: { fontFamily: 'Cormorant Garamond, serif', fontSize: '1.9rem', fontWeight: 300, fontStyle: 'italic', color: '#5a3e38', margin: 0 } as React.CSSProperties,
+  count: { color: '#9e7b72', fontSize: '0.85rem', marginTop: '0.15rem' },
+  btnPrimary: { background: 'linear-gradient(135deg,#c48b7f,#9e5e55)', color: '#fff', border: 'none', borderRadius: 999, padding: '0.55rem 1.25rem', fontSize: '0.78rem', fontWeight: 700, letterSpacing: '0.12em', textTransform: 'uppercase' as const, cursor: 'pointer', boxShadow: '0 3px 14px rgba(158,94,85,0.3)', transition: 'opacity .2s' },
+  btnDanger: { background: 'none', border: '1.5px solid #e0b0a8', color: '#c07060', borderRadius: 999, padding: '0.3rem 0.9rem', fontSize: '0.72rem', fontWeight: 700, letterSpacing: '0.1em', textTransform: 'uppercase' as const, cursor: 'pointer', transition: 'background .2s, color .2s' },
+  card: { background: 'rgba(255,252,249,0.95)', borderRadius: '1rem', padding: '1rem 1.25rem', boxShadow: '0 3px 16px rgba(160,100,80,0.09)', border: '1px solid rgba(210,175,160,0.22)', marginBottom: '0.75rem' },
+  cardTop: { display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', flexWrap: 'wrap' as const, gap: '0.5rem', marginBottom: '0.75rem' },
+  name: { fontFamily: 'Cormorant Garamond, serif', fontSize: '1.1rem', fontStyle: 'italic', color: '#5a3e38', margin: 0 } as React.CSSProperties,
+  meta: { fontSize: '0.72rem', color: '#b89080', marginTop: '0.1rem', letterSpacing: '0.06em' },
+  grid: { display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(75px, 1fr))', gap: '0.4rem' },
+  thumb: { width: '100%', aspectRatio: '1', objectFit: 'cover' as const, borderRadius: '0.45rem', border: '1.5px solid #e8d5cc', cursor: 'pointer', transition: 'transform .2s' },
+  lightboxBg: { position: 'fixed' as const, inset: 0, zIndex: 999, background: 'rgba(25,15,12,0.9)', display: 'flex', alignItems: 'center', justifyContent: 'center', cursor: 'zoom-out' },
+  lightboxImg: { maxWidth: '90vw', maxHeight: '90vh', borderRadius: '0.75rem', boxShadow: '0 8px 48px rgba(0,0,0,0.5)' },
+}
+
+function formatDate(iso: string) {
+  if (!iso) return '—'
+  const [y, m, d] = iso.split('-')
+  return `${d}.${m}.${y}`
+}
+
+function formatTs(ts?: { seconds: number }) {
+  if (!ts) return '—'
+  return new Date(ts.seconds * 1000).toLocaleString('de-DE')
+}
+
 export default function AdminPage() {
-  const [password, setPassword] = useState('')
+  const [pw, setPw] = useState('')
   const [loggedIn, setLoggedIn] = useState(false)
-  const [wrongPassword, setWrongPassword] = useState(false)
+  const [wrong, setWrong] = useState(false)
   const [gaeste, setGaeste] = useState<Gast[]>([])
   const [loading, setLoading] = useState(false)
+  const [downloading, setDownloading] = useState(false)
   const [lightbox, setLightbox] = useState<string | null>(null)
 
   function login() {
-    if (password === ADMIN_PASSWORD) {
-      setLoggedIn(true)
-      setWrongPassword(false)
-    } else {
-      setWrongPassword(true)
-    }
+    if (pw === ADMIN_PASSWORD) { setLoggedIn(true); setWrong(false) }
+    else setWrong(true)
   }
 
   useEffect(() => {
     if (!loggedIn) return
     setLoading(true)
     getDocs(query(collection(db, 'gaeste'), orderBy('eingereicht_am', 'desc')))
-      .then(snap => {
-        setGaeste(snap.docs.map(d => ({ id: d.id, ...d.data() } as Gast)))
-      })
+      .then(snap => setGaeste(snap.docs.map(d => ({ id: d.id, ...d.data() } as Gast))))
       .finally(() => setLoading(false))
   }, [loggedIn])
 
-  function formatDate(iso: string) {
-    if (!iso) return '—'
-    const [y, m, d] = iso.split('-')
-    return `${d}.${m}.${y}`
+  async function handleDelete(id: string) {
+    if (!confirm('Einsendung wirklich löschen?')) return
+    await deleteDoc(doc(db, 'gaeste', id))
+    setGaeste(g => g.filter(x => x.id !== id))
   }
 
-  function formatTimestamp(ts?: { seconds: number }) {
-    if (!ts) return '—'
-    return new Date(ts.seconds * 1000).toLocaleString('de-DE')
+  async function downloadAll() {
+    setDownloading(true)
+    try {
+      const zip = new JSZip()
+      for (const gast of gaeste) {
+        const folder = zip.folder(`${gast.name.replace(/\s+/g, '_')}_${formatDate(gast.geburtstag)}`)!
+        for (let i = 0; i < gast.foto_urls.length; i++) {
+          const url = gast.foto_urls[i]
+          const res = await fetch(url)
+          const blob = await res.blob()
+          const ext = url.split('.').pop()?.split('?')[0] ?? 'jpg'
+          folder.file(`foto_${i + 1}.${ext}`, blob)
+        }
+      }
+      const content = await zip.generateAsync({ type: 'blob' })
+      const a = document.createElement('a')
+      a.href = URL.createObjectURL(content)
+      a.download = 'Hochzeit_Ilona_Alex_Fotos.zip'
+      a.click()
+    } finally {
+      setDownloading(false)
+    }
   }
 
   if (!loggedIn) {
     return (
-      <main className="page" style={{ maxWidth: 420 }}>
+      <main className="page" style={{ maxWidth: 400 }}>
         <div className="hero">
           <div className="divider">✦ ✦ ✦</div>
           <h1>Admin</h1>
@@ -63,14 +106,9 @@ export default function AdminPage() {
         <div className="card">
           <div className="field">
             <label>Passwort</label>
-            <input
-              type="password"
-              placeholder="Passwort eingeben"
-              value={password}
-              onChange={e => setPassword(e.target.value)}
-              onKeyDown={e => e.key === 'Enter' && login()}
-            />
-            {wrongPassword && <span className="error-msg">Falsches Passwort.</span>}
+            <input type="password" placeholder="Passwort eingeben" value={pw}
+              onChange={e => setPw(e.target.value)} onKeyDown={e => e.key === 'Enter' && login()} />
+            {wrong && <span className="error-msg">Falsches Passwort.</span>}
           </div>
           <button className="btn" onClick={login}>Einloggen</button>
         </div>
@@ -78,83 +116,51 @@ export default function AdminPage() {
     )
   }
 
+  const totalPhotos = gaeste.reduce((sum, g) => sum + g.foto_urls.length, 0)
+
   return (
-    <main style={{ maxWidth: 960, margin: '0 auto', padding: '2rem 1.25rem 4rem', fontFamily: 'Lato, sans-serif' }}>
-      <div style={{ textAlign: 'center', marginBottom: '2rem' }}>
-        <h1 style={{ fontFamily: 'Cormorant Garamond, serif', fontSize: '2.5rem', fontWeight: 300, fontStyle: 'italic', color: '#5a3e38' }}>
-          Ilona &amp; Alex — Fotogalerie
-        </h1>
-        <p style={{ color: '#9e7b72', marginTop: '0.4rem' }}>
-          {loading ? 'Wird geladen…' : `${gaeste.length} Einsendung${gaeste.length !== 1 ? 'en' : ''}`}
-        </p>
+    <main style={s.page}>
+      <div style={s.header}>
+        <div>
+          <h1 style={s.title}>Ilona &amp; Alex — Fotogalerie</h1>
+          <p style={s.count}>{loading ? 'Lädt…' : `${gaeste.length} Gäste · ${totalPhotos} Fotos`}</p>
+        </div>
+        {!loading && gaeste.length > 0 && (
+          <button style={s.btnPrimary} onClick={downloadAll} disabled={downloading}>
+            {downloading ? 'Wird erstellt…' : '↓ Alle Fotos herunterladen'}
+          </button>
+        )}
       </div>
 
-      {loading && <p style={{ textAlign: 'center', color: '#9e7b72' }}>Einen Moment…</p>}
+      {loading && <p style={{ textAlign: 'center', color: '#9e7b72', marginTop: '2rem' }}>Einen Moment…</p>}
 
-      <div style={{ display: 'flex', flexDirection: 'column', gap: '1.5rem' }}>
-        {gaeste.map(g => (
-          <div key={g.id} style={{
-            background: 'rgba(255,252,249,0.95)',
-            borderRadius: '1.25rem',
-            padding: '1.5rem',
-            boxShadow: '0 4px 24px rgba(160,100,80,0.1)',
-            border: '1px solid rgba(210,175,160,0.25)',
-          }}>
-            <div style={{ display: 'flex', justifyContent: 'space-between', flexWrap: 'wrap', gap: '0.5rem', marginBottom: '1rem' }}>
-              <div>
-                <div style={{ fontSize: '1.25rem', fontFamily: 'Cormorant Garamond, serif', fontStyle: 'italic', color: '#5a3e38', fontWeight: 400 }}>
-                  {g.name}
-                </div>
-                <div style={{ fontSize: '0.8rem', color: '#b89080', marginTop: '0.2rem', letterSpacing: '0.08em' }}>
-                  Geburtstag: {formatDate(g.geburtstag)}
-                </div>
-              </div>
-              <div style={{ fontSize: '0.75rem', color: '#c0a090', textAlign: 'right' }}>
-                Hochgeladen am<br />{formatTimestamp(g.eingereicht_am)}
-              </div>
+      {gaeste.map(g => (
+        <div key={g.id} style={s.card}>
+          <div style={s.cardTop}>
+            <div>
+              <p style={s.name}>{g.name}</p>
+              <p style={s.meta}>Geburtstag: {formatDate(g.geburtstag)} &nbsp;·&nbsp; {formatTs(g.eingereicht_am)}</p>
             </div>
-
-            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(110px, 1fr))', gap: '0.5rem' }}>
-              {g.foto_urls.map((url, i) => (
-                <img
-                  key={i}
-                  src={url}
-                  alt={`Foto ${i + 1} von ${g.name}`}
-                  onClick={() => setLightbox(url)}
-                  style={{
-                    width: '100%',
-                    aspectRatio: '1',
-                    objectFit: 'cover',
-                    borderRadius: '0.6rem',
-                    border: '2px solid #e8d5cc',
-                    cursor: 'pointer',
-                    transition: 'transform 0.2s',
-                  }}
-                  onMouseOver={e => (e.currentTarget.style.transform = 'scale(1.04)')}
-                  onMouseOut={e => (e.currentTarget.style.transform = 'scale(1)')}
-                />
-              ))}
-            </div>
+            <button style={s.btnDanger} onClick={() => handleDelete(g.id)}
+              onMouseOver={e => { (e.currentTarget as HTMLButtonElement).style.background = '#fdecea'; (e.currentTarget as HTMLButtonElement).style.color = '#a03020' }}
+              onMouseOut={e => { (e.currentTarget as HTMLButtonElement).style.background = 'none'; (e.currentTarget as HTMLButtonElement).style.color = '#c07060' }}>
+              Löschen
+            </button>
           </div>
-        ))}
-      </div>
+          <div style={s.grid}>
+            {g.foto_urls.map((url, i) => (
+              <img key={i} src={url} alt={`Foto ${i + 1}`} style={s.thumb}
+                onClick={() => setLightbox(url)}
+                onMouseOver={e => (e.currentTarget.style.transform = 'scale(1.05)')}
+                onMouseOut={e => (e.currentTarget.style.transform = 'scale(1)')} />
+            ))}
+          </div>
+        </div>
+      ))}
 
-      {/* Lightbox */}
       {lightbox && (
-        <div
-          onClick={() => setLightbox(null)}
-          style={{
-            position: 'fixed', inset: 0, zIndex: 999,
-            background: 'rgba(30,20,18,0.88)',
-            display: 'flex', alignItems: 'center', justifyContent: 'center',
-            cursor: 'zoom-out',
-          }}
-        >
-          <img
-            src={lightbox}
-            alt="Vollbild"
-            style={{ maxWidth: '90vw', maxHeight: '90vh', borderRadius: '1rem', boxShadow: '0 8px 48px rgba(0,0,0,0.5)' }}
-          />
+        <div style={s.lightboxBg} onClick={() => setLightbox(null)}>
+          <img src={lightbox} alt="Vollbild" style={s.lightboxImg} />
         </div>
       )}
     </main>
