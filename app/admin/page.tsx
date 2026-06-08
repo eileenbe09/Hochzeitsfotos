@@ -76,20 +76,33 @@ export default function AdminPage() {
     try {
       const zip = new JSZip()
       for (const gast of gaeste) {
-        const folder = zip.folder(`${gast.name.replace(/\s+/g, '_')}_${formatDate(gast.geburtstag)}`)!
+        const folderName = `${gast.name.replace(/[^a-zA-Z0-9äöüÄÖÜß]/g, '_')}_${formatDate(gast.geburtstag)}`
+        const folder = zip.folder(folderName)!
         for (let i = 0; i < gast.foto_urls.length; i++) {
           const url = gast.foto_urls[i]
-          const res = await fetch(url)
-          const blob = await res.blob()
-          const ext = url.split('.').pop()?.split('?')[0] ?? 'jpg'
-          folder.file(`foto_${i + 1}.${ext}`, blob)
+          // Cloudinary: fl_attachment erzwingt Download ohne CORS-Probleme
+          const dlUrl = url.includes('cloudinary.com')
+            ? url.replace('/upload/', '/upload/fl_attachment/')
+            : url
+          try {
+            const res = await fetch(dlUrl, { mode: 'cors' })
+            if (!res.ok) throw new Error(`HTTP ${res.status}`)
+            const blob = await res.blob()
+            const mimeExt: Record<string, string> = { 'image/jpeg': 'jpg', 'image/png': 'png', 'image/webp': 'webp', 'image/heic': 'heic' }
+            const ext = mimeExt[blob.type] ?? url.split('.').pop()?.split('?')[0] ?? 'jpg'
+            folder.file(`foto_${i + 1}.${ext}`, blob)
+          } catch {
+            console.warn(`Foto ${i + 1} von ${gast.name} konnte nicht geladen werden`)
+          }
         }
       }
       const content = await zip.generateAsync({ type: 'blob' })
       const a = document.createElement('a')
       a.href = URL.createObjectURL(content)
       a.download = 'Hochzeit_Ilona_Alex_Fotos.zip'
+      document.body.appendChild(a)
       a.click()
+      document.body.removeChild(a)
     } finally {
       setDownloading(false)
     }
